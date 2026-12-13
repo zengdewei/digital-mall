@@ -1,0 +1,13 @@
+# ============================================================
+# Cloudflare Pages 配置 - 用户商城（web）
+# 部署：
+#   pnpm --filter @digital-mall/web build
+#   npx wrangler pages deploy apps/web/dist -c deploy/cloudflare/wrangler.pages.web.toml --project-name digital-mall-web
+# 或在 Cloudflare 控制台连接 Git 仓库：
+#   Build command: pnpm --filter @digital-mall/web build
+#   Output dir:    apps/web/dist
+# ============================================================
+name = "digital-mall-web"
+pages_build_output_dir = "../../apps/web/dist"
+
+# /api 反向代理到 API Worker（Pages Functions 见 deploy/cloudflare/functions/api/[[route]].ts）

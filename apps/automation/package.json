@@ -1,0 +1,29 @@
+{
+  "name": "@digital-mall/automation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup src/index.ts --format esm --target node20 --outDir dist --sourcemap --clean --external playwright --external playwright-core",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@digital-mall/config": "workspace:*",
+    "@digital-mall/database": "workspace:*",
+    "@digital-mall/shared": "workspace:*",
+    "@digital-mall/storage-sdk": "workspace:*",
+    "@hono/node-server": "^1.13.7",
+    "drizzle-orm": "^0.36.4",
+    "hono": "^4.6.14",
+    "playwright-core": "^1.49.1",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "tsup": "^8.3.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  }
+}

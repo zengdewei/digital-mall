@@ -1,0 +1,74 @@
+# ============================================================
+# Cloudflare Workers 部署配置 - API
+# 构建：pnpm --filter @digital-mall/api build:cloudflare   （产出 dist/index.cloudflare.js）
+# 部署：npx wrangler deploy -c deploy/cloudflare/wrangler.api.toml
+#
+# 说明：
+# - 入口是 dist/index.cloudflare.js（fetch / scheduled / queue 三事件）
+# - 数据库：Serverless PostgreSQL（Neon/Supabase…）+ Hyperdrive
+# - 队列：Cloudflare Queues；定时：Cron Triggers
+# - 密钥不要写在本文件，用 wrangler secret put 注入
+# ============================================================
+name = "digital-mall-api"
+main = "../../apps/api/dist/index.cloudflare.js"
+compatibility_date = "2024-11-01"
+# nodejs_compat：提供 process.env / Buffer / node:* 兼容（postgres.js 需要）
+compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
+
+[vars]
+NODE_ENV = "production"
+# 迁移/种子不在 Worker 内执行，必须用 CLI 连库跑
+AUTO_MIGRATE = "false"
+AUTO_SEED = "false"
+PAYMENT_MOCK_ENABLED = "true"
+PAYMENT_FEE_BPS = "60"
+ORDER_PAYMENT_TIMEOUT_MINUTES = "30"
+PROCUREMENT_POLL_INTERVAL_MS = "5000"
+# 存储走 R2 的 S3 兼容接口（驱动为 s3，而非本地磁盘）
+STORAGE_DRIVER = "s3"
+S3_REGION = "auto"
+S3_BUCKET = "digital-mall"
+CORS_ORIGINS = "https://digital-mall-web.pages.dev,https://digital-mall-admin.pages.dev"
+# 自动化服务不在 Workers 上运行，之后单独部署后改成真实地址
+AUTOMATION_BASE_URL = "https://automation.your-domain.com"
+AUTOMATION_MOCK_BROWSER = "true"
+
+# 以下密钥请用 secret 注入，不要写死在文件里：
+#   npx wrangler secret put JWT_SECRET
+#   npx wrangler secret put ADMIN_JWT_SECRET
+#   npx wrangler secret put ENCRYPTION_KEY
+#   npx wrangler secret put AUTOMATION_INTERNAL_TOKEN
+#   npx wrangler secret put S3_ACCESS_KEY_ID        （R2 Access Key）
+#   npx wrangler secret put S3_SECRET_ACCESS_KEY    （R2 Secret Key）
+#   npx wrangler secret put S3_ENDPOINT             （https://<account-id>.r2.cloudflarestorage.com）
+
+# Serverless PostgreSQL 加速（注意是数组表，wrangler 要求 [[hyperdrive]]）
+# 创建：npx wrangler hyperdrive create digital-mall-db \
+#         --connection-string="postgres://user:pass@host/db?sslmode=require"
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "00000000000000000000000000000000"
+
+# R2 对象存储（交付附件/付款凭证）
+# ⚠️ 未在控制台开通 R2 前，绑定会导致部署失败，先注释；开通后取消注释并执行：
+#    npx wrangler r2 bucket create digital-mall
+# [[r2_buckets]]
+# binding = "R2_BUCKET"
+# bucket_name = "digital-mall"
+
+# 采购流水线异步队列
+[[queues.producers]]
+binding = "PROCUREMENT_QUEUE"
+queue = "digital-mall-procurement"
+
+[[queues.consumers]]
+queue = "digital-mall-procurement"
+max_batch_size = 10
+max_retries = 3
+
+# 定时任务（Cron Triggers → Worker 的 scheduled() → runScheduledJobs）
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true

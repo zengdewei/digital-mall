@@ -1,0 +1,8 @@
+# ============================================================
+# Cloudflare Pages 配置 - 管理后台（admin）
+# 部署：
+#   pnpm --filter @digital-mall/admin build
+#   npx wrangler pages deploy apps/admin/dist -c deploy/cloudflare/wrangler.pages.admin.toml --project-name digital-mall-admin
+# ============================================================
+name = "digital-mall-admin"
+pages_build_output_dir = "../../apps/admin/dist"

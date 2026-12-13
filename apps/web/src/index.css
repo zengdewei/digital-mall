@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-slate-50 text-slate-800 antialiased;
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+}
+
+.markdown-body h3 {
+  @apply mt-4 mb-2 text-lg font-semibold text-slate-800;
+}
+
+.markdown-body p {
+  @apply mb-2 text-sm leading-6 text-slate-600;
+}
+
+.markdown-body ul {
+  @apply mb-2 list-disc pl-5 text-sm leading-6 text-slate-600;
+}

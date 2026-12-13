@@ -1,0 +1,50 @@
+# dependencies
+node_modules/
+node_modules.stale/
+*.stale/
+.pnpm-store/
+
+# build output
+dist/
+.output/
+build/
+*.tsbuildinfo
+.turbo/
+.wrangler/
+
+# vite
+.vite/
+
+# env
+.env
+.env.local
+.env.*.local
+
+# data (pglite / uploads / screenshots)
+data/
+*.sqlite
+
+# logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# editor
+.idea/
+.vscode/
+*.suo
+
+# tooling (WorkBuddy 本地工作目录：会话记忆/缓存)
+.workbuddy/
+
+# os
+.DS_Store
+Thumbs.db
+
+# playwright
+playwright-report/
+test-results/
+
+# package
+*.zip
