@@ -27,7 +27,9 @@ export interface DbHandle {
 }
 
 export function createDb(url?: string): DbHandle {
-  const databaseUrl = url ?? process.env.DATABASE_URL ?? 'pglite://./data/pglite';
+  const runtimeOverride = (globalThis as unknown as { __DIGITAL_MALL_ENV_OVERRIDE__?: Record<string, string> })
+    .__DIGITAL_MALL_ENV_OVERRIDE__;
+  const databaseUrl = url ?? runtimeOverride?.DATABASE_URL ?? process.env.DATABASE_URL ?? 'pglite://./data/pglite';
   const isWorkers = (globalThis as unknown as { __WORKERS_RUNTIME__?: boolean }).__WORKERS_RUNTIME__ === true;
   if (databaseUrl.startsWith('pglite:')) {
     // Workers 无文件系统，PGlite（WASM + 本地目录）无法运行，必须用 Serverless PostgreSQL
@@ -63,6 +65,17 @@ const globalForDb = globalThis as unknown as { __digitalMallDb?: DbHandle };
 export function getDb(): DbHandle {
   if (!globalForDb.__digitalMallDb) globalForDb.__digitalMallDb = createDb();
   return globalForDb.__digitalMallDb;
+}
+
+/**
+ * 设置/清理当前请求的数据库句柄。
+ * Cloudflare Workers 限制：一个请求里创建的 I/O 对象（socket）不能给另一个请求使用，
+ * 因此 Worker 入口必须**每请求**创建句柄、请求结束即关闭，不能像 Node 那样全局复用。
+ * Node 环境（自托管/开发）不需要调用本函数，getDb() 的进程内单例即可。
+ */
+export function setDbHandle(handle: DbHandle | null): void {
+  if (handle) globalForDb.__digitalMallDb = handle;
+  else delete globalForDb.__digitalMallDb;
 }
 
 /** 迁移 SQL 目录解析（开发 / 构建产物 / Docker 多种 cwd 兼容） */

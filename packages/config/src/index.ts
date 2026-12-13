@@ -65,7 +65,7 @@ const schema = z.object({
   ADMIN_JWT_EXPIRES_IN: z.string().default('7d'),
   ENCRYPTION_KEY: z.string().default('dev-encryption-key-please-change!!'),
 
-  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+  STORAGE_DRIVER: z.enum(['local', 's3', 'r2']).default('local'),
   STORAGE_LOCAL_DIR: z.string().default('./data/uploads'),
   S3_ENDPOINT: z.string().default(''),
   S3_REGION: z.string().default('auto'),
@@ -104,9 +104,19 @@ export type AppEnv = z.infer<typeof schema> & {
   automationMockBrowser: boolean;
 };
 
+/**
+ * Worker 运行时注入的环境（globalThis 上传递，避免依赖 process.env 可写）。
+ * 由 apps/api/src/cloudflare.ts 在动态导入业务模块前写入。
+ */
+function runtimeOverride(): Record<string, string> {
+  const g = globalThis as unknown as { __DIGITAL_MALL_ENV_OVERRIDE__?: Record<string, string> };
+  return g.__DIGITAL_MALL_ENV_OVERRIDE__ ?? {};
+}
+
 function buildEnv(): AppEnv {
   loadEnvFiles();
-  const parsed = schema.parse(process.env);
+  // Workers：绑定（Hyperdrive 连接串等）以 override 形式合并进来，优先级高于进程环境
+  const parsed = schema.parse({ ...process.env, ...runtimeOverride() });
   const usePglite = !parsed.DATABASE_URL || parsed.DATABASE_URL.startsWith('pglite:');
   const useRedis = Boolean(parsed.REDIS_URL);
   return {

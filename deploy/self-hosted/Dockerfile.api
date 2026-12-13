@@ -1,4 +1,9 @@
 # API 服务镜像（Node 22 + 打包产物）
+#
+# 说明：tsup 会把 workspace 包（@digital-mall/*）一起打进 dist/index.js，
+# 因此运行层只需要 dist + drizzle 迁移文件 + 数据目录，不需要 node_modules。
+# 注意：bullmq / ioredis / playwright 被标记为 external，但单机部署走进程内队列
+#       （QUEUE_DRIVER=memory），不会加载它们。
 FROM node:22-alpine AS base
 WORKDIR /app
 
@@ -15,8 +20,9 @@ RUN pnpm --filter @digital-mall/api build
 FROM base AS runtime
 ENV NODE_ENV=production
 COPY --from=build /app/apps/api/dist ./dist
-# 迁移文件（运行时执行迁移需要）
+# 迁移文件（AUTO_MIGRATE=true 时在容器内执行）
 COPY --from=build /app/packages/database/drizzle ./drizzle
-RUN apk add --no-cache curl
+# 本机文件存储目录（由 uploads 卷挂载覆盖）
+RUN mkdir -p /app/data/uploads
 EXPOSE 3001
 CMD ["node", "dist/index.js"]

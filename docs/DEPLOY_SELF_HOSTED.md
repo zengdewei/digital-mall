@@ -1,143 +1,138 @@
-# 自托管部署指南（Linux + Docker Compose）
+# 自托管部署指南（单机 Linux · Docker Compose）
 
-本文覆盖在一台 Linux 服务器（2C4G 起步，推荐 4C8G）上，用 Docker Compose 一键拉起整套系统：PostgreSQL、Redis、MinIO、API、用户商城、管理后台、Playwright 自动化服务、Nginx 与每日数据库备份。
+本机部署整套系统：PostgreSQL、API、用户商城、管理后台、Playwright 自动化、Caddy（自动 HTTPS）、每日备份。
+**不需要 Cloudflare，也不需要对象存储** —— 文件落在本机磁盘的 `uploads` 卷。
 
-## 1. 前置要求
+推荐配置：2C4G 起步（Playwright 跑真实浏览器时 4C8G 更稳）。
 
-| 组件 | 版本 | 说明 |
-| --- | --- | --- |
-| Docker | ≥ 24 | 含 Docker Compose v2（`docker compose` 子命令） |
-| 操作系统 | 任意支持 Docker 的 Linux | Ubuntu 22.04 / Debian 12 均已验证可用 |
-| 端口 | 80 | 对外入口；5432/6379/9000/9001/3001/3010 可不对外暴露 |
-| 域名（可选） | - | 生产建议配置域名与 HTTPS |
+## 1. 拓扑
 
-自动化服务镜像基于 `mcr.microsoft.com/playwright`（Chromium），首次构建需要下载约 1GB 镜像层。
+```
+                 Caddy (80/443, 自动证书)
+   shop.example.com   ──/api/*──► api:3001 ──► postgres:5432
+        └─ 其余 ─────► web:80                  └─► automation:3010
+   admin.example.com  ──/api/*──► api:3001
+        └─ 其余 ─────► admin:80
 
-## 2. 一键启动
+   nginx (仅调试用): :8080 → 商城, :8081 → 后台（IP 直连、无证书）
+   文件: uploads 卷 → /app/data/uploads（API 与 automation 共用）
+   队列/定时: 进程内（memory），无需 Redis
+```
+
+前端与 API **同源**（都走各自域名下的 `/api`），所以不需要配 CORS。
+
+## 2. 前置要求
+
+- Docker 24+ 与 Compose v2（`docker compose version` 有输出即可）
+- 三个域名 A 记录指向本机：`SHOP_DOMAIN`、`ADMIN_DOMAIN`、`API_DOMAIN`
+- 放通 80/443（Caddy 首次申请证书走 80 的 HTTP-01 校验）
+- 若用云服务器安全组，记得同时放通这两个端口
+
+> 暂时没有域名也能跑，见第 7 节「无域名调试」。
+
+## 3. 配置
 
 ```bash
-# 1) 解压项目包后进入目录
-cd digital-mall
-
-# 2) 准备环境变量（必须修改三个密钥）
 cp .env.example .env
-vim .env
+openssl rand -hex 32   # 执行 3 次，分别填 JWT_SECRET / ADMIN_JWT_SECRET / ENCRYPTION_KEY
+openssl rand -hex 16   # 填 AUTOMATION_INTERNAL_TOKEN
 ```
 
-`.env` 中必须修改的生产项：
+`.env` 必填项（缺任意一项 compose 会拒绝启动，这是故意的）：
 
-```dotenv
-JWT_SECRET=<随机 32+ 字符，用户端登录令牌签名>
-ADMIN_JWT_SECRET=<随机 32+ 字符，管理端登录令牌签名>
-ENCRYPTION_KEY=<随机 32+ 字符，供应商凭据/交付内容加密>
-AUTOMATION_INTERNAL_TOKEN=<随机字符串，API↔自动化服务内部鉴权>
+```ini
+SHOP_DOMAIN=example.com
+ADMIN_DOMAIN=admin.example.com
+API_DOMAIN=api.example.com
+POSTGRES_PASSWORD=换成强口令
+JWT_SECRET=...
+ADMIN_JWT_SECRET=...
+ENCRYPTION_KEY=...
+AUTOMATION_INTERNAL_TOKEN=...
 ```
 
-生成随机密钥的快捷方式：`openssl rand -hex 24`。
+`ENCRYPTION_KEY` 用于加密交付内容。**上线后不要再改**，改了旧的交付内容将无法解密。
+
+## 4. 启动
 
 ```bash
-# 3) 启动全部服务（首次构建约 3-8 分钟）
-docker compose up -d
-
-# 4) 观察启动状态（api 与 automation 有 30s 健康检查宽限期）
-docker compose ps
-docker compose logs -f api
+docker compose up -d --build     # 首次构建约 5-10 分钟（含 Chromium 下载）
+docker compose ps                # 等所有服务 healthy
+docker compose logs -f api       # 观察迁移与种子写入
 ```
 
-启动完成后的入口：
+首次启动时：`AUTO_MIGRATE=true` 自动建表；`AUTO_SEED=true` 在空库写入种子数据（幂等，已有数据会跳过）。
 
-| 服务 | 地址 | 说明 |
+默认账号：
+
+| 端 | 账号 | 密码 |
 | --- | --- | --- |
-| 用户商城 | `http://<服务器IP>/` | Nginx 统一入口 |
-| 管理后台 | `http://<服务器IP>/admin/` | 默认账号 `admin / admin123` |
-| API | `http://<服务器IP>/api/health` | 健康检查 |
-| MinIO 控制台 | `http://<服务器IP>:9001` | `digitalminio / digitalminio_pass` |
-| 自动化服务 | `http://<服务器IP>:3010/health` | Playwright 独立服务 |
+| 管理后台 | `admin` | `admin123` |
+| 管理后台 | `ops` | `ops123456` |
+| 用户商城 | `demo` | `demo123456` |
 
-> 首次启动时 API 容器自动执行数据库迁移与种子数据（`AUTO_MIGRATE=true`、`AUTO_SEED=true`，见 `.env` 可关闭）。种子数据包含演示分类、商品、两家模拟供应商（余额自动付款 + 扫码人工付款各一家）与 135 张卡密库存。
+**拿到种子数据后建议把 `AUTO_SEED` 改回 `false`**（防止误清库后自动灌回演示数据）。
 
-## 3. 服务拓扑（docker-compose.yml）
-
-```
-nginx:80 ──┬── web        (用户商城静态资源, nginx:1.27-alpine)
-           ├── admin      (管理后台静态资源)
-           └── /api/* ─── api:3001 (Hono, node:22-slim)
-                              ├── postgres:5432 (Drizzle 迁移)
-                              ├── redis:6379    (BullMQ 队列 + 缓存)
-                              ├── minio:9000    (S3 兼容对象存储)
-                              └── automation:3010 (Playwright 服务)
-db-backup      每日 03:00 pg_dump 到 ./backups/（保留最近 14 份）
-```
-
-前端镜像构建参数 `APP=web|admin` 复用同一个 `Dockerfile.frontend`（构建产物由内置 nginx 托管，并把 `/api` 反代到 api 容器）。
-
-## 4. 数据库初始化与种子
-
-容器内已自动完成，如需手动重置：
+## 5. 验证清单
 
 ```bash
-# 迁移 + 种子（幂等，已有数据时跳过种子）
-docker compose exec api node dist/cli.js migrate
-docker compose exec api node dist/cli.js seed
-
-# 完全重置（危险：清空全部业务数据）
-docker compose exec api node dist/cli.js reset
+curl https://api.example.com/api/health      # {"status":"healthy","driver":"postgres"}
+curl -s https://example.com/ | head -c 100   # 商城 HTML
+curl -s https://admin.example.com/ | head -c 100
 ```
 
-生产环境关闭自动迁移：`.env` 中设 `AUTO_MIGRATE=false`，升级时手动执行 `migrate`。
+浏览器验证：商城首页有商品；后台能登录；下一笔单走完「支付 → 采购 → 交付」。
 
-## 5. 首次上线检查清单
-
-1. `GET http://<IP>/api/health` 返回 `{"code":0,...,"status":"healthy"}`。
-2. 打开商城首页能看到分类与商品；打开 `/admin/` 用 `admin/admin123` 登录后**立即修改默认密码**（管理后台 → 管理员 → 修改密码）。
-3. 管理后台 → 供应商管理：确认两家模拟供应商存在，点击「测试连通」均成功。
-4. 用演示账号 `demo/demo123456` 在商城下单走通一轮自动采购（模拟支付按钮已明确标注为演示）。
-5. 供应商扫码付款工作台（管理后台 → 付款工作台）确认二维码任务卡正常渲染。
-
-## 6. 域名与 HTTPS
-
-编辑 `deploy/self-hosted/nginx.conf` 中的 `server_name`，将 `proxy_pass` 保持不变，套一层 TLS：
+## 6. 日常运维
 
 ```bash
-# 推荐：宿主机安装 certbot，宿主 443 → 容器 80
-sudo certbot --nginx -d your-domain.com
-```
+docker compose logs -f api automation caddy   # 看日志
+docker compose restart api                    # 重启单个服务
+docker compose down && docker compose up -d   # 全量重启（数据在卷里，不会丢）
 
-或直接在 nginx.conf 中挂载证书并监听 443。前端资源为静态文件，开启 CDN 缓存时排除 `/api/*` 即可。
+# 升级
+git pull && docker compose up -d --build
 
-## 7. 备份与恢复
-
-```bash
-# 手动触发一次备份（生成的文件在 ./backups/）
-docker compose exec postgres pg_dump -U digital digital_mall > backups/manual_$(date +%F).sql
+# 备份（每日 03:00 自动跑，产物在 ./backups，保留 14 份）
+docker compose exec db-backup /bin/sh /backup.sh
 
 # 恢复（先停 api 避免写入竞争）
 docker compose stop api
-cat backups/<文件>.sql | docker compose exec -T postgres psql -U digital -d digital_mall
+docker compose exec -T postgres pg_restore -U digital -d digital_mall --clean --if-exists < backups/xxx.dump
 docker compose start api
 ```
 
-`scripts/backup-db.sh` / `scripts/restore-db.sh` 与 `db-backup` 容器内置了同样的逻辑（gzip 压缩、保留 14 份）。
-
-## 8. 升级发布
+文件数据在 `uploads` 卷里，备份数据库**不会**带上附件，需要单独备份：
 
 ```bash
-git pull            # 或解压新版本包覆盖
-docker compose build api web admin automation
-docker compose up -d
-docker compose exec api node dist/cli.js migrate   # 如有新迁移
+docker run --rm -v digital-mall_uploads:/data -v $PWD/backups:/backup alpine \
+  tar czf /backup/uploads-$(date +%F).tar.gz -C /data .
 ```
 
-## 9. 常见问题
+## 7. 无域名调试（IP 直连）
 
-| 现象 | 处理 |
+不用改任何配置，`docker compose up -d` 之后：
+
+- 商城：`http://<服务器IP>:8080`
+- 后台：`http://<服务器IP>:8081`
+- API：`http://<服务器IP>:3001` 不对外暴露，只能通过上面两个入口的 `/api`
+
+此时 Caddy 仍会尝试签证书，域名未解析会失败重试但不影响 8080/8081。
+不想要 Caddy 可以 `docker compose up -d --scale caddy=0`。
+
+## 8. 常见问题
+
+| 现象 | 原因与处理 |
 | --- | --- |
-| `api` 容器健康检查失败 | `docker compose logs api` 查看；多为 `DATABASE_URL`/密钥未配置或 Postgres 未就绪 |
-| 管理后台登录后接口 401 | `ADMIN_JWT_SECRET` 与登录时不一致（改密钥后旧令牌失效，重新登录即可） |
-| 商品图片不显示 | MinIO 未创建桶或 `S3_PUBLIC_BASE_URL` 不对；管理后台 → 系统设置里检查资产地址 |
-| 自动化任务一直 pending | `docker compose logs automation`；确认 `AUTOMATION_INTERNAL_TOKEN` 与 api 侧一致 |
-| 80 端口被宿主占用 | 修改 compose 中 nginx 端口映射，如 `"8080:80"` |
+| Caddy 日志报 `no such host` / 证书一直 pending | 域名未解析到本机，或 80 端口被占用/未放通 |
+| `port 80 already in use` | 宿主机已有 nginx/apache，先停掉或改用 8080/8081 调试入口 |
+| automation 日志出现「真实浏览器启动失败，回落到模拟驱动」 | Chromium 没装成功。镜像构建日志里搜 `Chromium`；也可显式降级 `AUTOMATION_MOCK_BROWSER=true` |
+| api 反复重启 | 看 `docker compose logs api`，多半是 `.env` 缺密钥或数据库密码不一致 |
+| 磁盘涨得快 | `docker system df` 清理旧镜像；`backups/` 与 `uploads` 卷单独关注 |
+| 想加 Redis 做队列 | 单机不需要；要多实例时再加 Redis 并设 `QUEUE_DRIVER=bullmq`（注意需在 API 镜像里补 bullmq 依赖） |
 
-## 10. 资源占用参考
+## 9. 与 Cloudflare 方案的关系
 
-空载全套服务约占用：内存 1.6GB（其中 Playwright/Chromium 约 500MB）、磁盘（镜像）约 2.5GB。低配服务器可把 `db-backup`、`minio` 改为宿主机定时任务/本地存储驱动（`STORAGE_DRIVER=local`）以节省资源。
+`docs/DEPLOY_CLOUDFLARE.md` 是另一条路线（Workers + Pages + Hyperdrive + R2 + Queues）。
+两条路线并行存在，但**不要混用**：本文件的 compose 已经把存储改成 `local`、队列改成 `memory`，
+与 Cloudflare 那套的 `r2` / `queues` 配置互不影响，按需二选一即可。

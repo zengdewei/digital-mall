@@ -1,6 +1,15 @@
-# Cloudflare 部署指南（Workers + Pages）
+# Cloudflare 部署指南（Workers + 静态资源）
 
 本项目做了基础设施 Provider 抽象（数据库/存储/队列/缓存/调度），API 与两个前端都能部署到 Cloudflare。
+但要说清楚一个边界：**Cloudflare 没有托管 PostgreSQL**。
+
+- 计算层（Workers）、静态托管、对象存储（R2）、异步队列（Queues）、定时（Cron）、证书/DNS —— 全部在 Cloudflare 内，无需外部服务。
+- **关系型数据库只能放在 Cloudflare 之外**（Neon / Supabase / 自建 PG），由 **Hyperdrive 做连接池与查询缓存代理**接入。
+  Hyperdrive 本身**不存数据**，它前面必须挂一个真实 Postgres。
+- 不想用外部 PG 的话，唯一替代是 D1（SQLite），但那是**换数据库方言**，需要重写 schema / SQL / 事务模型，见第 10 节。
+
+Playwright 自动化同样必须独立 Linux 服务器（Workers 跑不了 Chromium）。
+
 API 有**两个入口**，不要混淆：
 
 | 入口 | 文件 | 运行环境 | 构建命令 |
@@ -18,8 +27,23 @@ Workers 入口导出 `fetch` / `scheduled` / `queue` 三个事件，路由与中
 | MinIO / S3 | **R2**（走 S3 兼容接口，`STORAGE_DRIVER=s3`） | `[[r2_buckets]]` + S3 密钥 |
 | BullMQ 队列 | **Cloudflare Queues**（代码内 `CloudflareQueueProvider`） | `[[queues.producers/consumers]]` |
 | 进程内 setInterval 定时 | **Cron Triggers** → `scheduled()` → `runScheduledJobs()` | `[triggers] crons` |
-| 用户商城/管理后台 | **Pages**（静态托管，`VITE_API_BASE_URL` 指向 Worker） | `wrangler.pages.*.toml` |
+| 用户商城/管理后台 | **Workers 静态资源**（`[assets]`），绑自定义域名 | `wrangler.web.toml` / `wrangler.admin.toml` |
 | Playwright 自动化 | ⚠️ **不支持**，需独立 Linux 服务器 | 见第 6 节 |
+
+## 0. 已上线的实际配置（照此复现即可）
+
+| 角色 | 地址 | 实现 |
+| --- | --- | --- |
+| API | `https://dm-api.baitiane.top` | Worker `digital-mall-api` + Hyperdrive `2d1e1f8c…` |
+| 用户商城 | `https://dm.baitiane.top` | Worker `digital-mall-web`（静态资源） |
+| 管理后台 | `https://dm-admin.baitiane.top` | Worker `digital-mall-admin-web`（静态资源） |
+
+**为什么前端不用 Pages**：Pages 自定义域名要求先在 DNS 建好 CNAME（需要 DNS 编辑权限），
+而 Workers 自定义域名在 `wrangler deploy` 时会自动创建 DNS 记录和证书。用 `[assets]` 托管静态资源，
+等于把「静态托管 + 域名 + 证书」一步做完，SPA 用 `not_found_handling = "single-page-application"` 回落。
+
+**为什么必须用自定义域名**：`*.workers.dev` 在国内被 DNS 污染（实测解析到 `157.240.10.36` 等境外无关 IP），
+`*.pages.dev` 则完全无解析。绑自有域名（NS 在 Cloudflare）才能访问。
 
 > **关键约束**：Workers 上**不能跑 PGlite**（需要 WASM + 本地文件系统）。`packages/database/src/client.ts` 在检测到 Workers 运行时会对 pglite 连接串直接抛错；构建时 `@electric-sql/pglite` 也被 alias 成占位模块，不会打进产物。
 
@@ -98,6 +122,12 @@ npx wrangler deploy -c deploy/cloudflare/wrangler.api.toml
   改由 Cron Triggers 触发 `scheduled()` → `scheduler.runMatching(now)`，执行命中的 cron 表达式。
 - **数据库**：postgres.js 每 isolate 单连接 `{ max: 1, prepare: false, fetch_types: false }`；
   Hyperdrive/事务池不支持预处理语句所以必须 `prepare: false`。
+- **连接必须按请求隔离**（重要）：Workers 禁止跨请求复用 I/O 对象，把 postgres 客户端缓存在模块全局会报
+  `Cannot perform I/O on behalf of a different request`。因此 `src/cloudflare.ts` 在**每个 fetch / scheduled / queue**
+  里 `createDb()` + `setDbHandle()`，结束后 `setDbHandle(null)` 并 `close()`。Hyperdrive 负责底层连接复用。
+- **环境注入**：`process.env` 在 Workers 上是只读快照，绑定通过 `globalThis.__DIGITAL_MALL_ENV_OVERRIDE__`
+  传给 `@digital-mall/config` 与 `packages/database`，不依赖写 `process.env`；`DATABASE_URL` 取
+  `env.HYPERDRIVE.connectionString`。
 - **存储**：`STORAGE_DRIVER=s3`；未配 R2 时仅上传/下载接口报错，不影响主流程。
 - **未绑定 Queues 时**：`queue()` 事件直接 ack 丢弃消息，避免毒消息堆积（本地 `wrangler dev` 常见）。
 
@@ -118,27 +148,39 @@ docker run -d --restart unless-stopped -p 3010:3010 \
 部署后把 `wrangler.api.toml` 的 `AUTOMATION_BASE_URL` 改成该地址（建议加 IP 白名单或反代鉴权）。
 在此之前保持 `AUTOMATION_MOCK_BROWSER=true` 即可跑通全流程（无人值守的模拟驱动）。
 
-## 7. 部署前端（Pages）
+## 7. 部署前端（Workers 静态资源）
 
-前端 `baseURL` 支持 `VITE_API_BASE_URL`（见 `apps/web/src/api/client.ts`、`apps/admin/src/api/client.ts`）：
-同域时留空走相对 `/api`，跨域时填 Worker 地址（Worker 已配 CORS 白名单）。
+前端 `baseURL` 支持 `VITE_API_BASE_URL`（见 `apps/web/src/api/client.ts`）：
+同域留空走相对 `/api`，跨域填 API 域名。构建时必须注入，否则产物里是相对路径。
 
 ```bash
-# 构建（把 Worker 地址换成你部署出来的实际域名）
-VITE_API_BASE_URL="https://digital-mall-api.<subdomain>.workers.dev" \
-  pnpm --filter @digital-mall/web build
-VITE_API_BASE_URL="https://digital-mall-api.<subdomain>.workers.dev" \
-  pnpm --filter @digital-mall/admin build
+# 构建（注入线上 API 地址）
+VITE_API_BASE_URL="https://dm-api.baitiane.top" pnpm --filter @digital-mall/web build
+VITE_API_BASE_URL="https://dm-api.baitiane.top" pnpm --filter @digital-mall/admin build
 
-# 部署
-npx wrangler pages deploy apps/web/dist   -c deploy/cloudflare/wrangler.pages.web.toml   --project-name digital-mall-web
-npx wrangler pages deploy apps/admin/dist -c deploy/cloudflare/wrangler.pages.admin.toml --project-name digital-mall-admin
+# 部署（自定义域名在 toml 里声明，首次部署自动建 DNS + 证书，约 1-3 分钟生效）
+npx wrangler deploy -c deploy/cloudflare/wrangler.web.toml
+npx wrangler deploy -c deploy/cloudflare/wrangler.admin.toml
 ```
 
-部署后记得把 `wrangler.api.toml` 的 `CORS_ORIGINS` 改成真实的 Pages 域名并重新部署 Worker。
+`wrangler.web.toml` 关键配置：
 
-> `deploy/cloudflare/functions/api/[[route]].ts` 是「同源反代」备选方案：只有把 `functions/` 目录放到部署根目录时
-> Pages Functions 才会生效。走 `VITE_API_BASE_URL` 直连 Worker 更简单可控，推荐后者。
+```toml
+name = "digital-mall-web"
+[assets]
+directory = "../../apps/web/dist"
+not_found_handling = "single-page-application"   # React Router 深链接回落 index.html
+
+[[routes]]
+pattern = "dm.baitiane.top"
+custom_domain = true
+```
+
+> **坑**：同一个主机名不要同时挂在 Pages 自定义域名和 Worker 上，会互相抢路由，
+> 表现为 HTTPS 证书不匹配 + HTTP 523。曾经出现的 `dm` 冲突就是先删掉 Pages 的域名再重新 deploy 才恢复。
+>
+> `wrangler.pages.*.toml` 与 `deploy/cloudflare/functions/` 保留作备选（同源反代），当前未使用。
+
 
 ## 8. 验证清单
 
@@ -155,3 +197,33 @@ npx wrangler pages deploy apps/admin/dist -c deploy/cloudflare/wrangler.pages.ad
 - Queues 消费者 `max_retries=3`，失败任务仍会落数据库任务表，可在后台重试或人工处理。
 - Workers 免费版：请求 10 万/天、CPU 10ms/请求，cron 触发也算请求。
 - R2 未开通时，付款凭证上传与交付附件下载不可用（其余功能正常）。
+
+## 10. 为什么数据库必须放 Cloudflare 之外
+
+Cloudflare 的存储产品里**没有关系型数据库**：
+
+| 产品 | 类型 | 能否顶替本项目的 PG |
+| --- | --- | --- |
+| D1 | SQLite（serverless） | ❌ 方言不同，需整体移植 |
+| KV | 键值存储 | ❌ 无 SQL、无事务、最终一致 |
+| R2 | 对象存储 | ❌ |
+| Durable Objects | 单对象内的 SQLite | ❌ 单对象作用域，不适合全局订单库 |
+| **Hyperdrive** | **连接池/查询缓存代理** | ⚠️ 不是数据库，必须指向外部 Postgres |
+
+本项目是**深度绑定 PostgreSQL 方言**的，换成 D1 不是改连接串，而是重写数据层：
+
+- `pgEnum` × 22 处（迁移里的 `CREATE TYPE ... AS ENUM`），D1 只有 TEXT，需改成文本 + CHECK 约束
+- `jsonb` × 29 处，SQLite 只能存 TEXT 再手动序列化
+- PG 专有 SQL × 101 处（`::int` / `::text` / `now()` / `interval` 等）
+- **交互式事务 × 21 处**（`db.transaction(async (tx) => { 读 → 判断 → 写 })`）。
+  D1 只支持事先确定好的 `batch()`，不支持事务内“读-改-写”，而订单状态机、采购幂等、库存扣减全依赖它
+- 迁移文件整套是 PG 方言产物，需重新生成
+
+所以“全部跑在 Cloudflare 上”只在两种前提下成立，且都不推荐做订单库：
+
+1. **Cloudflare Containers 里跑 Postgres**（付费、Beta）：单实例 + 持久盘，无高可用，冷启动慢；
+2. **PGlite(WASM) 塞进 Durable Object**：可持久化，但单点、性能与并发都不适合商城。
+
+官方推荐路径就是「Serverless Postgres（Neon/Supabase）+ Hyperdrive」，与本文一致。
+换算成本：Neon 免费额度 + Hyperdrive 免费 100k 查询/天，演示环境基本 0 成本，实测下单到交付 3 秒完成。
+

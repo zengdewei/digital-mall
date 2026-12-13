@@ -1,6 +1,17 @@
 # ============================================================
-# 数字优选 - 自托管一键部署（Linux Docker Compose）
-# 用法：cp .env.example .env && 编辑必要密钥 && docker compose up -d
+# 数字优选 - 单机 Linux 全量自托管（路线 A：不用 Cloudflare）
+#
+#   Caddy（80/443，自动 HTTPS）
+#     ├─ shop.example.com   → 静态(web) + /api/* → api:3001
+#     ├─ admin.example.com  → 静态(admin) + /api/* → api:3001
+#     └─ api.example.com    → api:3001
+#   前端与 API 同源，无需配置 CORS
+#
+#   nginx（8080/8081）      → 无域名时用 IP 直连调试
+#   api:3001                → postgres:5432
+#                            → automation:3010（Playwright）
+#
+# 启动：docker compose up -d --build
 # ============================================================
 name: digital-mall
 
@@ -9,50 +20,20 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: digital_mall
-      POSTGRES_USER: digital
-      POSTGRES_PASSWORD: digital_pass
+      POSTGRES_DB: ${POSTGRES_DB:-digital_mall}
+      POSTGRES_USER: ${POSTGRES_USER:-digital}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-digital_pass}
     volumes:
       - pg_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
+    # 不对外暴露 5432，只有同网络的 api/automation 能连
+    expose:
+      - "5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U digital -d digital_mall"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-digital} -d ${POSTGRES_DB:-digital_mall}"]
       interval: 10s
       timeout: 5s
       retries: 5
-
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis_data:/data
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  minio:
-    image: minio/minio:latest
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: digitalminio
-      MINIO_ROOT_PASSWORD: digitalminio_pass
-    volumes:
-      - minio_data:/data
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
+      start_period: 20s
 
   api:
     build:
@@ -62,58 +43,36 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://digital:digital_pass@postgres:5432/digital_mall
-      REDIS_URL: redis://redis:6379
-      QUEUE_DRIVER: bullmq
-      CACHE_DRIVER: redis
-      STORAGE_DRIVER: s3
-      S3_ENDPOINT: http://minio:9000
-      S3_BUCKET: digital-mall
-      S3_ACCESS_KEY_ID: digitalminio
-      S3_SECRET_ACCESS_KEY: digitalminio_pass
-      S3_PUBLIC_BASE_URL: http://127.0.0.1:9000/digital-mall
+      DATABASE_URL: postgres://${POSTGRES_USER:-digital}:${POSTGRES_PASSWORD:-digital_pass}@postgres:5432/${POSTGRES_DB:-digital_mall}
+      # 单机：进程内队列 + 进程内 cron，不需要 Redis
+      QUEUE_DRIVER: memory
+      CACHE_DRIVER: memory
+      # 文件写本机磁盘，由 uploads 卷持久化
+      STORAGE_DRIVER: local
+      STORAGE_LOCAL_DIR: /app/data/uploads
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      # 空库时写种子数据（幂等）；拿到数据后可在 .env 设 AUTO_SEED=false
+      AUTO_SEED: ${AUTO_SEED:-true}
       AUTOMATION_BASE_URL: http://automation:3010
-      JWT_SECRET: ${JWT_SECRET:-change-me-user-jwt-secret-please}
-      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:-change-me-admin-jwt-secret-please}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change-me-32-bytes-encryption-key!!}
-      AUTOMATION_INTERNAL_TOKEN: ${AUTOMATION_INTERNAL_TOKEN:-change-me-automation-token}
-    ports:
-      - "3001:3001"
+      AUTOMATION_MOCK_BROWSER: ${AUTOMATION_MOCK_BROWSER:-false}
+      # 前后端同源，理论上不需要 CORS；这里仅用于直连调试
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 设置 JWT_SECRET（openssl rand -hex 32）}
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:?请在 .env 设置 ADMIN_JWT_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?请在 .env 设置 ENCRYPTION_KEY}
+      AUTOMATION_INTERNAL_TOKEN: ${AUTOMATION_INTERNAL_TOKEN:?请在 .env 设置 AUTOMATION_INTERNAL_TOKEN}
+    volumes:
+      - uploads:/app/data/uploads
+    expose:
+      - "3001"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 30s
-
-  web:
-    build:
-      context: .
-      dockerfile: deploy/self-hosted/Dockerfile.frontend
-      args:
-        APP: web
-    restart: unless-stopped
-    depends_on:
-      - api
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/').then(r=>process.exit(0)).catch(()=>process.exit(1))"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-
-  admin:
-    build:
-      context: .
-      dockerfile: deploy/self-hosted/Dockerfile.frontend
-      args:
-        APP: admin
-    restart: unless-stopped
-    depends_on:
-      - api
+      start_period: 40s
 
   automation:
     build:
@@ -125,19 +84,81 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://digital:digital_pass@postgres:5432/digital_mall
-      AUTOMATION_MOCK_BROWSER: "false"
-      AUTOMATION_INTERNAL_TOKEN: ${AUTOMATION_INTERNAL_TOKEN:-change-me-automation-token}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change-me-32-bytes-encryption-key!!}
-    ports:
-      - "3010:3010"
+      DATABASE_URL: postgres://${POSTGRES_USER:-digital}:${POSTGRES_PASSWORD:-digital_pass}@postgres:5432/${POSTGRES_DB:-digital_mall}
+      AUTOMATION_MOCK_BROWSER: ${AUTOMATION_MOCK_BROWSER:-false}
+      AUTOMATION_INTERNAL_TOKEN: ${AUTOMATION_INTERNAL_TOKEN:?请在 .env 设置 AUTOMATION_INTERNAL_TOKEN}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?请在 .env 设置 ENCRYPTION_KEY}
+      # 截图写同一个 uploads 卷，由 API 的 /api/assets/files/* 提供下载
+      STORAGE_DRIVER: local
+      STORAGE_LOCAL_DIR: /app/data/uploads
+    volumes:
+      - uploads:/app/data/uploads
+    expose:
+      - "3010"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3010/health').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 40s
 
+  web:
+    build:
+      context: .
+      dockerfile: deploy/self-hosted/Dockerfile.frontend
+      args:
+        APP: web
+    restart: unless-stopped
+    depends_on:
+      - api
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  admin:
+    build:
+      context: .
+      dockerfile: deploy/self-hosted/Dockerfile.frontend
+      args:
+        APP: admin
+    restart: unless-stopped
+    depends_on:
+      - api
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # 生产入口：域名 + 自动 HTTPS + 前端/API 同源
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+      - admin
+    environment:
+      SHOP_DOMAIN: ${SHOP_DOMAIN:?请在 .env 设置 SHOP_DOMAIN，如 example.com}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?请在 .env 设置 ADMIN_DOMAIN，如 admin.example.com}
+      API_DOMAIN: ${API_DOMAIN:?请在 .env 设置 API_DOMAIN，如 api.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/self-hosted/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # 无域名时的 IP 直连调试入口：商城 :8080，后台 :8081
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped
@@ -146,11 +167,12 @@ services:
       - web
       - admin
     ports:
-      - "80:80"
+      - "8080:80"
+      - "8081:81"
     volumes:
       - ./deploy/self-hosted/nginx.conf:/etc/nginx/nginx.conf:ro
 
-  # 可选：每日 3:00 数据库备份（保留最近 14 份到 ./backups）
+  # 每日 03:00 备份数据库到 ./backups（保留 14 份）
   db-backup:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -158,13 +180,17 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      PGPASSWORD: digital_pass
+      PGPASSWORD: ${POSTGRES_PASSWORD:-digital_pass}
+      PGUSER: ${POSTGRES_USER:-digital}
+      PGDATABASE: ${POSTGRES_DB:-digital_mall}
+      PGHOST: postgres
     volumes:
       - ./backups:/backups
       - ./scripts/backup-db.sh:/backup.sh:ro
-    entrypoint: ["/bin/sh", "-c", "while true; do if [ \\( $$(( $(date +%H) )) == 3 \\) ]; then /backup.sh; fi; sleep 3600; done"]
+    entrypoint: ["/bin/sh", "-c", "while true; do hour=$$(date +%H); if [ \"$$hour\" = \"03\" ]; then /bin/sh /backup.sh || true; sleep 3600; fi; sleep 300; done"]
 
 volumes:
   pg_data:
-  redis_data:
-  minio_data:
+  uploads:
+  caddy_data:
+  caddy_config:

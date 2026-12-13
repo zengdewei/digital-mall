@@ -1,0 +1,19 @@
+# ============================================================
+# Cloudflare Workers 静态资源托管 - 用户商城（web）
+# 构建：VITE_API_BASE_URL="https://dm-api.baitiane.top" pnpm --filter @digital-mall/web build
+# 部署：npx wrangler deploy -c deploy/cloudflare/wrangler.web.toml
+#
+# 为什么不用 Pages：Pages 自定义域名需要手动建 CNAME（DNS 编辑权限），
+# 而 Workers 自定义域名会在部署时自动创建 DNS 记录与证书。
+# ============================================================
+name = "digital-mall-web"
+compatibility_date = "2024-11-01"
+
+[assets]
+directory = "../../apps/web/dist"
+# React Router 单页应用：未命中的路径回落到 index.html
+not_found_handling = "single-page-application"
+
+[[routes]]
+pattern = "dm.baitiane.top"
+custom_domain = true

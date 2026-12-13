@@ -22,6 +22,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxkbcommon0 libatspi2.0-0 libx11-6 libxcomposite1 libxdamage1 libxext6 \
     libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2 curl \
     && rm -rf /var/lib/apt/lists/*
-RUN npx -y playwright-core@1.49.1 install chromium || true
+# 装 playwright-core 到 /app/node_modules：dist/index.js 里的 await import('playwright-core')
+# 才能解析到（npx 只会缓存到 ~/.npm/_npx，运行时找不到）
+RUN npm install --no-save --no-package-lock playwright-core@1.49.1
+# 下载 Chromium；失败不阻断构建 —— 运行时会自动回落到 MockDriver
+RUN npx playwright-core install chromium \
+    || echo "[build] Chromium 下载失败，自动化服务将回落模拟驱动（可设 AUTOMATION_MOCK_BROWSER=true 显式降级）"
 EXPOSE 3010
 CMD ["node", "dist/index.js"]

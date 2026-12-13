@@ -36,7 +36,16 @@ export async function errorHandler(err: Error, c: Context): Promise<Response> {
     );
   }
   console.error('[api] 未处理异常:', err);
-  return c.json({ code: ERROR_CODES.INTERNAL, message: ERROR_MESSAGES[ERROR_CODES.INTERNAL], data: null } satisfies ApiResponse, 500);
+  // API_DEBUG_ERRORS=true 时把异常信息带出（仅排障用，默认关闭）
+  const debug = (process.env.API_DEBUG_ERRORS ?? '') === 'true';
+  return c.json(
+    {
+      code: ERROR_CODES.INTERNAL,
+      message: ERROR_MESSAGES[ERROR_CODES.INTERNAL],
+      data: debug ? { name: err.name, detail: err.message, stack: err.stack?.split('\n').slice(0, 6).join('\n') } : null,
+    } satisfies ApiResponse,
+    500,
+  );
 }
 
 /** zod schema 校验（body） */

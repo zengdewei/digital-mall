@@ -1,0 +1,66 @@
+# Caddy 统一入口：域名 + 自动 HTTPS + 前端与 API 同源
+# 域名需 A 记录指向本机，且 80/443 放通（首次申请证书要用 80 做 HTTP-01 校验）
+# 三个域名由 docker-compose 通过环境变量注入
+
+# ---------------- 用户商城 ----------------
+{$SHOP_DOMAIN} {
+	encode gzip
+
+	request_body {
+		max_size 20MB
+	}
+
+	# 同源反代：前端用相对路径 /api/*，浏览器无跨域
+	handle /api/* {
+		reverse_proxy api:3001
+	}
+
+	handle {
+		reverse_proxy web:80
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
+
+# ---------------- 管理后台 ----------------
+{$ADMIN_DOMAIN} {
+	encode gzip
+
+	request_body {
+		max_size 20MB
+	}
+
+	handle /api/* {
+		reverse_proxy api:3001
+	}
+
+	handle {
+		reverse_proxy admin:80
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
+
+# ---------------- API（直连调试 / 外部调用） ----------------
+{$API_DOMAIN} {
+	encode gzip
+
+	request_body {
+		max_size 20MB
+	}
+
+	reverse_proxy api:3001 {
+		flush_interval -1
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
