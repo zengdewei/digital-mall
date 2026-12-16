@@ -1,22 +1,35 @@
 # 自动化服务镜像（含 Playwright Chromium）
+#
+# 缓存友好：运行层把「apt 依赖 + playwright-core + Chromium 下载」放在 COPY 应用代码之前。
+# 这样只改业务代码重新构建时会命中缓存（日志显示 CACHED），不会重复下载 Chromium；
+# 只有基础镜像、apt 包列表、playwright-core 版本或这些 RUN 行本身变化时才会重新下载。
 FROM node:22-alpine AS base
 WORKDIR /app
 
 # ---- 构建 ----
 FROM base AS build
-RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
-COPY package.json pnpm-workspace.yaml ./
+# 可选：国内构建时指定 npm 镜像（留空走官方源）
+ARG NPM_REGISTRY=
+RUN corepack enable && corepack prepare pnpm@9.15.9 --activate \
+    && if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi
+COPY package.json pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages ./packages
 COPY apps/automation ./apps/automation
 RUN pnpm install --frozen-lockfile=false
 RUN pnpm --filter @digital-mall/automation build
 
-# ---- 运行（安装浏览器依赖与 Chromium）----
+# ---- 运行 ----
 FROM node:22-bookworm-slim AS runtime
+ARG NPM_REGISTRY=
+# 可选：Playwright 浏览器下载镜像，如 https://cdn.npmmirror.com/binaries/playwright
+ARG PLAYWRIGHT_DOWNLOAD_HOST=
+# 可选：设为 false 跳过 Chromium 下载（自动化服务回落模拟驱动，省流量/构建更快）
+ARG INSTALL_CHROMIUM=true
 ENV NODE_ENV=production
 WORKDIR /app
-COPY --from=build /app/apps/automation/dist ./dist
-# Playwright 系统依赖 + Chromium
+
+# ---- 静态运行时依赖（放在 COPY 应用代码之前，避免改代码时缓存失效）----
+# Playwright 系统依赖
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libdbus-1-3 \
     libxkbcommon0 libatspi2.0-0 libx11-6 libxcomposite1 libxdamage1 libxext6 \
@@ -24,9 +37,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 # 装 playwright-core 到 /app/node_modules：dist/index.js 里的 await import('playwright-core')
 # 才能解析到（npx 只会缓存到 ~/.npm/_npx，运行时找不到）
-RUN npm install --no-save --no-package-lock playwright-core@1.49.1
-# 下载 Chromium；失败不阻断构建 —— 运行时会自动回落到 MockDriver
-RUN npx playwright-core install chromium \
-    || echo "[build] Chromium 下载失败，自动化服务将回落模拟驱动（可设 AUTOMATION_MOCK_BROWSER=true 显式降级）"
+RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
+    && npm install --no-save --no-package-lock playwright-core@1.49.1
+# 下载 Chromium（仅首次构建；失败不阻断构建 —— 运行时会自动回落到 MockDriver）
+RUN if [ "$INSTALL_CHROMIUM" = "true" ]; then \
+      npx playwright-core install chromium \
+      || echo "[build] Chromium 下载失败，自动化服务将回落模拟驱动（可设 AUTOMATION_MOCK_BROWSER=true 显式降级）"; \
+    else \
+      echo "[build] INSTALL_CHROMIUM=false，跳过 Chromium 下载（自动化走模拟驱动）"; \
+    fi
+
+# ---- 应用代码（频繁变更，放最后，不影响上面的浏览器层缓存）----
+COPY --from=build /app/apps/automation/dist ./dist
+# 迁移文件（AUTO_MIGRATE=true 时在容器内执行）
+COPY --from=build /app/packages/database/drizzle ./drizzle
 EXPOSE 3010
 CMD ["node", "dist/index.js"]

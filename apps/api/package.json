@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsup src/index.ts --format esm --target node20 --outDir dist --sourcemap --clean --external bullmq --external ioredis --external playwright --external playwright-core",
+    "build": "tsup --config tsup.config.ts",
     "build:cloudflare": "tsup --config tsup.cloudflare.ts",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",

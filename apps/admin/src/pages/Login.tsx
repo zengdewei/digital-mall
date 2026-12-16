@@ -49,11 +49,6 @@ export default function Login(): JSX.Element {
             {loading ? '登录中...' : '登 录'}
           </Button>
         </form>
-        <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-400">
-          默认账号：admin / admin123
-          <br />
-          采购专员：ops / ops123456（仅供应商/采购/付款工作台权限）
-        </div>
       </div>
     </div>
   );

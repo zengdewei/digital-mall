@@ -54,7 +54,6 @@ export default function Login(): JSX.Element {
             立即注册
           </Link>
         </div>
-        <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-400">演示账号：demo / demo123456</div>
       </div>
     </div>
   );

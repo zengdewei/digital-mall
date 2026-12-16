@@ -2,9 +2,12 @@
 ARG APP=web
 FROM node:22-alpine AS build
 ARG APP
+# 可选：国内构建时指定 npm 镜像（留空走官方源）
+ARG NPM_REGISTRY=
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
-COPY package.json pnpm-workspace.yaml ./
+RUN corepack enable && corepack prepare pnpm@9.15.9 --activate \
+    && if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi
+COPY package.json pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages ./packages
 COPY apps/${APP} ./apps/${APP}
 RUN pnpm install --frozen-lockfile=false

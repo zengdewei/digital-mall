@@ -24,6 +24,12 @@ build/
 data/
 *.sqlite
 
+# 1Panel 数据库备份产物
+backups/
+
+# 打包脚本产物（scripts/pack-1panel.sh）
+release/
+
 # logs
 logs/
 *.log

@@ -93,7 +93,7 @@ digital-mall/
 │   └── self-hosted/    # Dockerfile + Nginx
 ├── scripts/            # E2E / 备份 / 恢复脚本
 ├── docs/               # 完整文档
-└── docker-compose.yml  # 自托管一键部署
+└── docker-compose.yml  # 自托管一键部署（无 1Panel 时用；1Panel 用 docker-compose.1panel.yml）
 ```
 
 ## 文档索引
@@ -101,7 +101,8 @@ digital-mall/
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) —— 系统架构与核心流程
 - [docs/DATABASE.md](docs/DATABASE.md) —— 数据库设计（30+ 表）
 - [docs/API.md](docs/API.md) —— 接口文档
-- [docs/DEPLOY_SELF_HOSTED.md](docs/DEPLOY_SELF_HOSTED.md) —— Linux Docker 部署
+- [docs/DEPLOY_SELF_HOSTED.md](docs/DEPLOY_SELF_HOSTED.md) —— Linux Docker 自托管部署
+- [docs/DEPLOY_1PANEL.md](docs/DEPLOY_1PANEL.md) —— 1Panel 面板部署（OpenResty 反代 + HTTPS）
 - [docs/DEPLOY_CLOUDFLARE.md](docs/DEPLOY_CLOUDFLARE.md) —— Cloudflare 部署
 - [docs/SUPPLIER_INTEGRATION.md](docs/SUPPLIER_INTEGRATION.md) —— 供应商接入指南
 - [docs/PAYMENT.md](docs/PAYMENT.md) —— 支付系统与真实渠道接入

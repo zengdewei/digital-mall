@@ -1,0 +1,221 @@
+# ============================================================
+# 数字优选 Digital Mall —— 1Panel 部署编排
+#
+# 与根目录 docker-compose.yml 的区别：
+#   - 去掉 Caddy（80/443 交给 1Panel 的 OpenResty 统一管理域名与 HTTPS 证书）
+#   - gateway 只绑定宿主机回环 127.0.0.1:${GATEWAY_SHOP_PORT}/${GATEWAY_ADMIN_PORT}
+#     （1Panel OpenResty 默认 host 网络，可直接访问 127.0.0.1）
+#   - postgres / api / automation 只在 compose 内部网络，不映射宿主机端口
+#
+# 1Panel 侧（网站 → 创建网站 → 反向代理）：
+#   商城域名  → http://127.0.0.1:18080
+#   后台域名  → http://127.0.0.1:18081
+# （端口由 .env 的 GATEWAY_SHOP_PORT / GATEWAY_ADMIN_PORT 控制）
+#
+# 启动（项目根目录，1Panel 终端或 SSH 均可）：
+#   bash scripts/setup-1panel.sh
+#   或：docker compose -f docker-compose.1panel.yml up -d --build
+#
+# 环境变量来自项目根目录 .env（模板：.env.1panel.example）
+# ============================================================
+name: digital-mall
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: digital-mall-postgres
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      POSTGRES_DB: ${POSTGRES_DB:-digital_mall}
+      POSTGRES_USER: ${POSTGRES_USER:-digital}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD（运行 bash scripts/setup-1panel.sh 可自动生成）}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-digital} -d ${POSTGRES_DB:-digital_mall}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging: *default-logging
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/self-hosted/Dockerfile.api
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    container_name: digital-mall-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      NODE_ENV: production
+      API_PORT: 3001
+      DATABASE_URL: postgres://${POSTGRES_USER:-digital}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-digital_mall}
+      # 单机：进程内队列 + 进程内 cron，无需 Redis
+      QUEUE_DRIVER: memory
+      CACHE_DRIVER: memory
+      # 文件写本机磁盘，由 uploads 卷持久化
+      STORAGE_DRIVER: local
+      STORAGE_LOCAL_DIR: /app/data/uploads
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      AUTO_SEED: ${AUTO_SEED:-true}
+      AUTOMATION_BASE_URL: http://automation:3010
+      AUTOMATION_MOCK_BROWSER: ${AUTOMATION_MOCK_BROWSER:-false}
+      # 前后端同源（经 gateway），无需跨域；仅直连调试时用
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 设置 JWT_SECRET（运行 bash scripts/setup-1panel.sh 可自动生成）}
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:?请在 .env 设置 ADMIN_JWT_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?请在 .env 设置 ENCRYPTION_KEY}
+      AUTOMATION_INTERNAL_TOKEN: ${AUTOMATION_INTERNAL_TOKEN:?请在 .env 设置 AUTOMATION_INTERNAL_TOKEN}
+    volumes:
+      - uploads:/app/data/uploads
+    expose:
+      - "3001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    logging: *default-logging
+
+  automation:
+    build:
+      context: .
+      dockerfile: deploy/self-hosted/Dockerfile.automation
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+        PLAYWRIGHT_DOWNLOAD_HOST: ${PLAYWRIGHT_DOWNLOAD_HOST:-}
+        INSTALL_CHROMIUM: ${INSTALL_CHROMIUM:-true}
+    container_name: digital-mall-automation
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Chromium 需要足够的共享内存，默认 64MB 容易崩
+    shm_size: "1gb"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      NODE_ENV: production
+      AUTOMATION_PORT: 3010
+      DATABASE_URL: postgres://${POSTGRES_USER:-digital}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-digital_mall}
+      AUTOMATION_MOCK_BROWSER: ${AUTOMATION_MOCK_BROWSER:-false}
+      AUTOMATION_INTERNAL_TOKEN: ${AUTOMATION_INTERNAL_TOKEN:?请在 .env 设置 AUTOMATION_INTERNAL_TOKEN}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?请在 .env 设置 ENCRYPTION_KEY}
+      # 截图写同一个 uploads 卷，由 API 的 /api/assets/files/* 提供访问
+      STORAGE_DRIVER: local
+      STORAGE_LOCAL_DIR: /app/data/uploads
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - uploads:/app/data/uploads
+    expose:
+      - "3010"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3010/health').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    logging: *default-logging
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/self-hosted/Dockerfile.frontend
+      args:
+        APP: web
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    container_name: digital-mall-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+
+  admin:
+    build:
+      context: .
+      dockerfile: deploy/self-hosted/Dockerfile.frontend
+      args:
+        APP: admin
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    container_name: digital-mall-admin
+    restart: unless-stopped
+    depends_on:
+      - api
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+
+  # 统一入口网关：仅监听宿主机回环，供 1Panel OpenResty 反向代理
+  gateway:
+    image: nginx:1.27-alpine
+    container_name: digital-mall-gateway
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+      - admin
+    ports:
+      - "127.0.0.1:${GATEWAY_SHOP_PORT:-18080}:80"
+      - "127.0.0.1:${GATEWAY_ADMIN_PORT:-18081}:81"
+    volumes:
+      - ./deploy/1panel/nginx.conf:/etc/nginx/nginx.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ && wget -q -O /dev/null http://127.0.0.1:81/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+
+  # 每日 03:00 备份数据库到 ./backups（保留 14 份）
+  db-backup:
+    image: postgres:16-alpine
+    container_name: digital-mall-backup
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
+      PGUSER: ${POSTGRES_USER:-digital}
+      PGDATABASE: ${POSTGRES_DB:-digital_mall}
+      PGHOST: postgres
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup-db.sh:/backup.sh:ro
+    entrypoint: ["/bin/sh", "-c", "while true; do hour=$$(date +%H); if [ \"$$hour\" = \"03\" ]; then /bin/sh /backup.sh || true; sleep 3600; fi; sleep 300; done"]
+    logging: *default-logging
+
+volumes:
+  pg_data:
+  uploads:

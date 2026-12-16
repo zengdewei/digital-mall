@@ -5,6 +5,8 @@
 
 推荐配置：2C4G 起步（Playwright 跑真实浏览器时 4C8G 更稳）。
 
+> 服务器上装了 **1Panel** 面板？80/443 已被 1Panel 的 OpenResty 占用，请改用 `docker-compose.1panel.yml`，见 [DEPLOY_1PANEL.md](DEPLOY_1PANEL.md)。
+
 ## 1. 拓扑
 
 ```
